@@ -198,7 +198,7 @@ npx @modelcontextprotocol/inspector E:/MiSTer-CoreSkill/mcp/.venv/Scripts/mister
 | build | `build_start`, `build_sweep`, `build_project`, `build_report`, `build_worst_paths`, `build_floorplan` |
 | sim | `sim_list`, `sim_run`, `sim_compare_boot`, `sim_sweep` |
 | MAME | `mame_version`, `mame_capture`, `mame_boot_trace`, `mame_sys_trace`, `mame_run_lua`, `mame_listxml` |
-| MiSTer | `mister_state`, `mister_check_mra`, `mister_deploy`, `mister_hold`, `mister_rm_config`, `mister_key`, `mister_launch`, `mister_screenshot`, `mister_playing`, `mister_osd`, `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump`, `mister_reboot` |
+| MiSTer | `mister_state`, `mister_check_mra`, `mister_deploy`, `mister_hold`, `mister_rm_config`, `mister_key`, `mister_launch`, `mister_screenshot`, `mister_playing`, `mister_osd`, `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump`, `mister_shell`, `mister_reboot` |
 | board lock | `board_lock`, `board_extend`, `board_reserve`, `board_release` |
 | probes | `probe_read`, `probe_issp`, `probe_sequence` |
 
@@ -208,6 +208,8 @@ Checks the tools add over the scripts:
   board, the tools that change it or use its JTAG are refused without that `owner`. A lock expires; a
   queue of reservations follows it. The status page shows the holder and has a Release button. It
   binds only the MCP's own tools: ssh, or a core's own script, is not stopped.
+- **`mister_shell`** (`boardsh.py`) runs any command on the board as root with the password from
+  `~/.mister-core.env`, under the board lock. The path limits of the other tools do not apply to it.
 - **`mame_version`** checks that the binary is a build of MAME master at the commit `MAME_SRC` is
   at, and how far `MAME_SRC` is behind (and ahead of) `mamedev/master` as last fetched.
 - **`mister_check_mra`** (also run by `mister_launch`) resolves the `.mra`'s `<rbf>` to the file

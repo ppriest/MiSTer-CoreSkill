@@ -1306,6 +1306,38 @@ def mister_memdump(ranges: list[dict[str, str]], timeout_s: int = 120) -> dict:
 
 
 @tool(DESTRUCTIVE, board=True)
+def mister_shell(command: str, timeout_s: int = 60, wait_s: int = 60) -> dict:
+    """Run any shell command on the MiSTer as its login user (root), for work the other tools do not
+    cover, such as running and measuring a Pinedra port. The server logs in with the password in
+    ~/.mister-core.env: do not ask for it, and use this instead of ssh, so the board lock covers it.
+    command is a script for the board's sh: pipes, quotes and several lines work; no terminal, and
+    stdin is empty. Nothing limits which files it touches: take the same care as at a root prompt.
+    A job: waits up to wait_s (at most 240), then returns an id for jobs_status / jobs_log. The
+    command is killed after timeout_s (1 to 14400; returncode 124) or by jobs_cancel; what it left
+    in the background with & keeps running. Done: returncode is the command's; output is the last
+    20000 characters of stdout and stderr together, log_path all of it. The command text is kept in
+    the call log, so put no secrets in it."""
+    if not command.strip():
+        raise ToolError("command: what to run")
+    if not 1 <= timeout_s <= 14400:
+        raise ToolError("timeout_s: 1 to 14400")
+    if len(command) > 30000 or "\0" in command:
+        raise ToolError("command: at most 30000 characters; upload a longer script with mister_put")
+    b = B.Board()
+    env = dict(os.environ, MISTER_PASSWORD=b.pw, MISTER_COMMAND=command.replace("\r\n", "\n"),
+               PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+               PYTHONPATH=str(Path(__file__).resolve().parent.parent))
+    jid = J.start("shell", "", [sys.executable, str(Path(__file__).with_name("boardsh.py")),
+                                f"{b.user}@{b.host}", str(timeout_s)],
+                  Path(__file__).resolve().parent.parent, env, {"command": command[:500], "timeout_s": timeout_s})
+    st = J.wait(jid, wait_s)
+    st["output"] = J.log(jid)[-20000:]
+    if st["state"] in ("starting", "running"):
+        st["note"] = "still running; poll jobs_status, or jobs_cancel to kill it on the board"
+    return st
+
+
+@tool(DESTRUCTIVE, board=True)
 def mister_reboot(confirm: bool = False) -> str:
     """Reboot the MiSTer. Needs confirm=true."""
     if not confirm:

@@ -644,6 +644,19 @@ Copy physical-memory ranges (DDR3: state dumps, VRAM), concatenated in the order
 | `timeout_s` | integer | `120` |
 | `owner` | string | `""` |
 
+### `mister_shell`
+
+*destructive*
+
+Run any shell command on the MiSTer as its login user (root), for work the other tools do not cover, such as running and measuring a Pinedra port. The server logs in with the password in ~/.mister-core.env: do not ask for it, and use this instead of ssh, so the board lock covers it. command is a script for the board's sh: pipes, quotes and several lines work; no terminal, and stdin is empty. Nothing limits which files it touches: take the same care as at a root prompt. A job: waits up to wait_s (at most 240), then returns an id for jobs_status / jobs_log. The command is killed after timeout_s (1 to 14400; returncode 124) or by jobs_cancel; what it left in the background with & keeps running. Done: returncode is the command's; output is the last 20000 characters of stdout and stderr together, log_path all of it. The command text is kept in the call log, so put no secrets in it. owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.
+
+| Argument | Type | Default |
+|---|---|---|
+| `command` | string | required |
+| `timeout_s` | integer | `60` |
+| `wait_s` | integer | `60` |
+| `owner` | string | `""` |
+
 ### `mister_reboot`
 
 *destructive*

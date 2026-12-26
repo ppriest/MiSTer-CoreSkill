@@ -71,6 +71,9 @@ mister_state(core)
 - `native=True` writes `screenshot` to `/dev/MiSTer_cmd` and gets the core's own resolution.
   The Remote API's screenshot is the scaled output and is unusable for pixel comparison.
 - Files and memory: `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump`.
+- `mister_shell(command, timeout_s, owner=...)` runs any shell command on the board as root; the server
+  logs in. Use it instead of ssh, which the board lock does not cover. The command dies at `timeout_s` or
+  with `jobs_cancel`.
 
 `mister_deploy` copies the `.rbf` and `.mra` files, only for a build that met timing.
 `mister_hold(core, number)` renames this core's numbered deploys on the board: those above `number` get

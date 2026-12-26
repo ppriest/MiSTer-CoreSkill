@@ -73,7 +73,7 @@ into those two files and the copy deleted.
 | ModelSim / Verilator bench; stray simulators | `sim_list`, `sim_run`, `sim_compare_boot`; `sim_sweep` |
 | MAME version check, frame capture, traces, video-write sweep, Lua | `mame_version`, `mame_capture`, `mame_boot_trace`, `mame_sys_trace`, `mame_write_timing`, `mame_run_lua`, `mame_listxml` |
 | deploy, check an `.mra`, launch, screenshot | `mister_deploy`, `mister_check_mra`, `mister_launch`, `mister_screenshot` |
-| board state, files, memory, reboot | `mister_state`, `mister_playing`, `mister_osd`, `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump` (DDR3 ranges to a file), `mister_install_main` (an alternate Main, `/media/fat/MiSTer_<name>`), `mister_reboot` |
+| board state, files, memory, reboot | `mister_state`, `mister_playing`, `mister_osd`, `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump` (DDR3 ranges to a file), `mister_shell` (any command, as root), `mister_install_main` (an alternate Main, `/media/fat/MiSTer_<name>`), `mister_reboot` |
 | ISSP probes | `probe_read`, `probe_issp`, `probe_sequence` |
 | take the shared board before using it, queue for it, give it back | `board_lock`, `board_extend`, `board_reserve`, `board_release` |
 | who holds the board, JTAG and Quartus/ModelSim state | `locks_status` |

@@ -1847,6 +1847,42 @@
   }
  },
  {
+  "name": "mister_shell",
+  "description": "Run any shell command on the MiSTer as its login user (root), for work the other tools do not\ncover, such as running and measuring a Pinedra port. The server logs in with the password in\n~/.mister-core.env: do not ask for it, and use this instead of ssh, so the board lock covers it.\ncommand is a script for the board's sh: pipes, quotes and several lines work; no terminal, and\nstdin is empty. Nothing limits which files it touches: take the same care as at a root prompt.\nA job: waits up to wait_s (at most 240), then returns an id for jobs_status / jobs_log. The\ncommand is killed after timeout_s (1 to 14400; returncode 124) or by jobs_cancel; what it left\nin the background with & keeps running. Done: returncode is the command's; output is the last\n20000 characters of stdout and stderr together, log_path all of it. The command text is kept in\nthe call log, so put no secrets in it.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
+  "inputSchema": {
+   "properties": {
+    "command": {
+     "title": "Command",
+     "type": "string"
+    },
+    "timeout_s": {
+     "default": 60,
+     "title": "Timeout S",
+     "type": "integer"
+    },
+    "wait_s": {
+     "default": 60,
+     "title": "Wait S",
+     "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
+    }
+   },
+   "required": [
+    "command"
+   ],
+   "title": "mister_shellArguments",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true
+  }
+ },
+ {
   "name": "mister_reboot",
   "description": "Reboot the MiSTer. Needs confirm=true.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
