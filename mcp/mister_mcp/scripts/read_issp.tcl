@@ -109,13 +109,13 @@ if {$want ne ""} {
     }
 }
 
-# The field table belongs to the INSTANCE. An unrecognised id stops rather
-# than guesses.
+# The field table belongs to the INSTANCE. An id with none is not guessed at: the raw bits
+# are printed, undecoded, and a set/pulse/clear still works.
 if {[info exists fields_$inst_id]} {
     set fields [set fields_$inst_id]
 } else {
-    puts "instance id '$inst_id' has no field table in $tables -- add one before reading it"
-    exit 1
+    puts "instance id '$inst_id' has no field table in $tables -- raw bits only"
+    set fields {}
 }
 puts "decoding instance $inst_id"
 

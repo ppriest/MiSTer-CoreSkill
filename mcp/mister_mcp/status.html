@@ -111,6 +111,8 @@ a { color: var(--accent); }
         <button id="boardbtn" style="margin-left:6px" title="The server reads the board every 10 s on its SSH connection; this reads it now.">Read now</button></div>
         <div class="v" id="board"><span class="muted">–</span></div>
         <div class="k" id="boardmeta" style="margin-top:4px"></div></div>
+      <div class="card"><div class="k">Board locked by</div><div class="v" id="block">–</div>
+        <div class="k" id="bqueue" style="margin-top:4px"></div></div>
     </div>
   </section>
 
@@ -216,6 +218,23 @@ async function cancelJob(id) {
   } catch (e) { alert(`cancel failed: ${e.message}`); }
   load();
 }
+function renderLock(b) {
+  const h = b.holder;
+  $("block").innerHTML = h
+    ? `<span class="warn">${esc(h.owner)}</span> <span class="muted">${esc(h.purpose)} · ${h.minutes_left} min left${h.claim_within_minutes != null ? " · not taken up yet" : ""}</span>
+       <button class="cancel" id="brelease" data-owner="${esc(h.owner)}" title="End this lock; the board passes to the next in the queue">Release</button>`
+    : `<span class="ok">free</span>`;
+  $("bqueue").innerHTML = b.queue.map(q =>
+    `<div>${q.position}. ${esc(q.owner)}: ${esc(q.purpose)}, ${q.minutes} min, in about ${q.expected_start_in_minutes} min</div>`).join("");
+}
+async function releaseBoard(owner) {
+  if (!confirm(`End ${owner}'s lock on the board? A measurement it is running can be spoiled.`)) return;
+  try {
+    const r = await fetch(`/api/board/release?owner=${encodeURIComponent(owner)}`, {method: "POST", headers: {"X-Mister-UI": "1"}});
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  } catch (e) { alert(`release failed: ${e.message}`); }
+  load();
+}
 function regTip(r) {
   // the registered files, the parameters that differ from the defaults, the probe tables
   const p = Object.entries(r.params || {}).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
@@ -259,6 +278,7 @@ function render() {
   $("jtag").innerHTML = L.jtag_held ? `<span class="warn">${esc(L.jtag_held.what)}</span> <span class="muted">pid ${L.jtag_held.pid}</span>` : `<span class="ok">free</span>`;
   $("waiting").innerHTML = L.jtag_waiting.length ? L.jtag_waiting.map(w => `<div>${esc(w.what)} <span class="muted">pid ${w.pid}</span></div>`).join("") : `<span class="muted">nobody</span>`;
   renderBoard(d.board);
+  renderLock(d.board_lock);
   const qp = {}; L.quartus_modelsim.forEach(p => qp[p] = (qp[p] || 0) + 1);
   $("qproc").innerHTML = L.quartus_modelsim.length ? Object.entries(qp).map(([p, n]) => `<span class="chip">${esc(p)}${n > 1 ? " ×" + n : ""}</span>`).join(" ") : `<span class="muted">none</span>`;
 
@@ -370,6 +390,8 @@ async function openJob(id) {
 document.addEventListener("click", ev => {
   const c = ev.target.closest("[data-cancel]");
   if (c) { ev.preventDefault(); cancelJob(c.dataset.cancel); return; }
+  const rel = ev.target.closest("#brelease");
+  if (rel) { ev.preventDefault(); releaseBoard(rel.dataset.owner); return; }
   const a = ev.target.closest("[data-job]");
   if (a) { ev.preventDefault(); openJob(a.dataset.job); }
 });

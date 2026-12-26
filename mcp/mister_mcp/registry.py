@@ -27,6 +27,16 @@ def _paths(root):
     return {f: root / "scripts" / f for f in FILES}
 
 
+def source(root):
+    """The folder the registered files were read from: the core's checkout, or the worktree
+    core_register was given."""
+    try:
+        rec = json.loads(_record(root).read_text(encoding="utf-8"))
+        return Path(rec["source"]) if rec.get("source") else root
+    except (OSError, ValueError):
+        return root
+
+
 def _digest(p):
     return hashlib.sha1(p.read_bytes()).hexdigest() if p.exists() else None
 
@@ -35,8 +45,10 @@ def _record(root):
     return REG / f"{coretools.core_name(root)}.json"
 
 
-def validate(root):
-    """(config, tables, problems, warnings) from the core's files as they are now."""
+def validate(root, src=None):
+    """(config, tables, problems, warnings) from the core's files as they are now, in `src` (a
+    worktree of its repository) or the checkout."""
+    root = src or root
     p = _paths(root)
     problems, warnings = [], []
     raw = {}
@@ -125,12 +137,12 @@ def validate(root):
     return cfg, tables, problems, warnings
 
 
-def register(root, branch=None):
-    cfg, tables, problems, warnings = validate(root)
+def register(root, branch=None, src=None):
+    cfg, tables, problems, warnings = validate(root, src)
     hooks = cfg.pop("_hooks")
     if problems:
         raise ToolError("not registered:\n- " + "\n- ".join(problems))
-    p = _paths(root)
+    p = _paths(src or root)
     REG.mkdir(parents=True, exist_ok=True)
     name = coretools.core_name(root)
     (REG / f"{name}.core.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -141,7 +153,7 @@ def register(root, branch=None):
         elif copy.exists():
             copy.unlink()
     rec = {"core": name, "root": str(root), "registered": time.strftime("%Y-%m-%d %H:%M:%S"),
-           "branch": branch, "digests": {f: _digest(q) for f, q in p.items()},
+           "branch": branch, "source": str(src) if src else None, "digests": {f: _digest(q) for f, q in p.items()},
            "config": cfg, "tables": {k: len(v) for k, v in tables.items()}, "hooks": hooks}
     _record(root).write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
     return dict(rec, warnings=warnings)
@@ -149,14 +161,14 @@ def register(root, branch=None):
 
 def status(root):
     """Registered or not, when, and which of the files changed since."""
-    p = _paths(root)
+    p = _paths(source(root))
     has = [f for f, q in p.items() if q.exists()]
     rec_path = _record(root)
     if not rec_path.exists():
         return {"registered": None, "files": has, "stale": [], "needed": bool(has)}
     rec = json.loads(rec_path.read_text(encoding="utf-8"))
     stale = [f for f, q in p.items() if _digest(q) != rec["digests"].get(f)]
-    return {"registered": rec["registered"], "files": has, "stale": stale, "needed": bool(stale),
+    return {"registered": rec["registered"], "source": rec.get("source"), "files": has, "stale": stale, "needed": bool(stale),
             "config": rec["config"], "tables": rec["tables"], "hooks": rec.get("hooks", [])}
 
 

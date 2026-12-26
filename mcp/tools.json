@@ -64,11 +64,16 @@
  },
  {
   "name": "core_register",
-  "description": "Register the core's parameters with the server: scripts/core.json (.mra folder, held-back\nsets, required instances and macros, stage copies, default probe instance, STA clock),\nscripts/issp_fields.tcl (probe field tables) and scripts/issp_hooks.tcl (the core's own\nprobe_issp commands, `proc hook_<name> {idx args}`). Validates them and stores a copy;\nbuild_start, mister_deploy, probe_* and build_worst_paths run from that copy and refuse while\nany file differs from it. Call it after every change to one. Returns what was registered and\nany warnings; refuses, registering nothing, on a problem.",
+  "description": "Register the core's parameters with the server: scripts/core.json (.mra folder, held-back\nsets, required instances and macros, stage copies, default probe instance, STA clock),\nscripts/issp_fields.tcl (probe field tables) and scripts/issp_hooks.tcl (the core's own\nprobe_issp commands, `proc hook_<name> {idx args}`). Validates them and stores a copy;\nbuild_start, mister_deploy, probe_* and build_worst_paths run from that copy and refuse while\nany file differs from it. Call it after every change to one. Returns what was registered and\nany warnings; refuses, registering nothing, on a problem.\nworktree: the path of another worktree of the core's repository to read the files from, for\nwork on a branch that is not checked out in the core's folder (its probe instances, say). The\nregistration then follows that worktree: it is stale when that worktree's files change, and\nthe next core_register without worktree goes back to the checkout.",
   "inputSchema": {
    "properties": {
     "core": {
      "title": "Core",
+     "type": "string"
+    },
+    "worktree": {
+     "default": "",
+     "title": "Worktree",
      "type": "string"
     }
    },
@@ -285,7 +290,7 @@
  },
  {
   "name": "locks_status",
-  "description": "JTAG marker, queued JTAG sessions, running Quartus/ModelSim processes, active jobs.",
+  "description": "Who holds the MiSTer board (board_lock) and who is queued for it, JTAG marker, queued JTAG\nsessions, running Quartus/ModelSim processes, active jobs.",
   "inputSchema": {
    "properties": {},
    "title": "locks_statusArguments",
@@ -293,6 +298,118 @@
   },
   "annotations": {
    "readOnlyHint": true
+  }
+ },
+ {
+  "name": "board_lock",
+  "description": "Take the MiSTer board for `owner` (your session's title or id, the same in every call) for 1 to\n240 minutes. Take it before anything that launches, uploads, deploys, presses keys or uses JTAG,\nwith the real purpose and a realistic time, and board_release it when done; hold it for the\nwhole of a timing measurement. While it is held, every tool that changes the board is refused\nunless it is passed the holder's owner; reads (mister_state, mister_ls, mister_get,\nmister_screenshot, mister_playing) stay open. Refused, naming the holder, purpose and minutes\nleft, while another owner holds it: board_reserve a turn then, do not work round it. It ends by\nitself when the time is up. With a reservation whose turn has come, this takes it up.",
+  "inputSchema": {
+   "properties": {
+    "owner": {
+     "title": "Owner",
+     "type": "string"
+    },
+    "purpose": {
+     "title": "Purpose",
+     "type": "string"
+    },
+    "minutes": {
+     "title": "Minutes",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "owner",
+    "purpose",
+    "minutes"
+   ],
+   "title": "board_lockArguments",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false
+  }
+ },
+ {
+  "name": "board_extend",
+  "description": "Add minutes to the board lock you hold (at most 240 ahead). `queue` shows who is waiting.",
+  "inputSchema": {
+   "properties": {
+    "owner": {
+     "title": "Owner",
+     "type": "string"
+    },
+    "minutes": {
+     "title": "Minutes",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "owner",
+    "minutes"
+   ],
+   "title": "board_extendArguments",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false
+  }
+ },
+ {
+  "name": "board_reserve",
+  "description": "Queue for the MiSTer board while another owner holds it (a free board is locked at once:\ngranted). Returns your position and the expected start. When the holder releases or its time is\nup, the board passes to the head of the queue. Nothing calls you: check locks_status, and make a\ncall with your owner (board_lock, or any board tool) within 5 minutes of your turn or it is\ndropped. Reserving again changes the purpose and minutes and keeps your place.",
+  "inputSchema": {
+   "properties": {
+    "owner": {
+     "title": "Owner",
+     "type": "string"
+    },
+    "purpose": {
+     "title": "Purpose",
+     "type": "string"
+    },
+    "minutes": {
+     "title": "Minutes",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "owner",
+    "purpose",
+    "minutes"
+   ],
+   "title": "board_reserveArguments",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false
+  }
+ },
+ {
+  "name": "board_release",
+  "description": "Release the board lock you hold, or withdraw your reservation; the board passes to the next in\nthe queue. force=True ends another owner's lock: only when the user asked for that in this\nsession, never on your own judgement or another session's word.",
+  "inputSchema": {
+   "properties": {
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
+    },
+    "force": {
+     "default": false,
+     "title": "Force",
+     "type": "boolean"
+    }
+   },
+   "title": "board_releaseArguments",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false
   }
  },
  {
@@ -1164,7 +1281,7 @@
  },
  {
   "name": "mister_state",
-  "description": "What the MiSTer is running (/tmp/RBFNAME, CORENAME, FULLPATH) and, given a core, whether it\nis that core's build. The server reads it every 10 s on its one SSH connection, and this\nreturns that reading (`checked`, `age_s`; `since` is when this core was first seen) without\ntouching the board. live=True reads the board now.",
+  "description": "What the MiSTer is running (/tmp/RBFNAME, CORENAME, FULLPATH) and, given a core, whether it\nis that core's build. The server reads it every 10 s on its one SSH connection, and this\nreturns that reading (`checked`, `age_s`; `since` is when this core was first seen) without\ntouching the board. live=True reads the board now. board_lock: who holds the board, for what,\nthe minutes left, and the queue.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1212,7 +1329,7 @@
  },
  {
   "name": "mister_hold",
-  "description": "Hold back the numbered deploys of one core on the board: files <stem>_<N>.rbf in _Arcade/cores\nwith N above `number` get a .hold suffix, so MiSTer no longer picks them; those with N at or below\n`number` lose it. One call sets the boundary: hold_after N. A number below the lowest holds every\ndeploy of that stem, a number at or above the highest releases them all. Only this core's stem\n(as mister_deploy: the project's name, or the revision's <rbf> tag, or stem=) and only\ndeploy numbers (30000000 and up; dated release names are never touched) are renamed. Renames only,\nnothing is deleted. dry_run lists what would change.",
+  "description": "Hold back the numbered deploys of one core on the board: files <stem>_<N>.rbf in _Arcade/cores\nwith N above `number` get a .hold suffix, so MiSTer no longer picks them; those with N at or below\n`number` lose it. One call sets the boundary: hold_after N. A number below the lowest holds every\ndeploy of that stem, a number at or above the highest releases them all. Only this core's stem\n(as mister_deploy: the project's name, or the revision's <rbf> tag, or stem=) and only\ndeploy numbers (30000000 and up; dated release names are never touched) are renamed. Renames only,\nnothing is deleted. dry_run lists what would change.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1237,6 +1354,11 @@
      "default": false,
      "title": "Dry Run",
      "type": "boolean"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1253,7 +1375,7 @@
  },
  {
   "name": "mister_deploy",
-  "description": "scripts/deploy.py: checks the build log, .rbf age and timing, copies the .rbf and .mras.\nThe .rbf goes up as <stem>_<next number>.rbf. stem defaults to the script's (the project),\nexcept that a revision whose name (less _stp) is an <rbf> tag in releases/ deploys under that\nname: a core shipping several bitstreams (KonamiGX, KonamiGXT1, KonamiGXT34) must not put one\nrevision's build under another's name. seed or stage deploys that stage's build (a seed sweep's\nwinner is build_seed<N>, or build_stp_seed<N> for an _stp revision); without either it is build/.",
+  "description": "scripts/deploy.py: checks the build log, .rbf age and timing, copies the .rbf and .mras.\nThe .rbf goes up as <stem>_<next number>.rbf. stem defaults to the script's (the project),\nexcept that a revision whose name (less _stp) is an <rbf> tag in releases/ deploys under that\nname: a core shipping several bitstreams (KonamiGX, KonamiGXT1, KonamiGXT34) must not put one\nrevision's build under another's name. seed or stage deploys that stage's build (a seed sweep's\nwinner is build_seed<N>, or build_stp_seed<N> for an _stp revision); without either it is build/.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1311,6 +1433,11 @@
      "default": "",
      "title": "Stage",
      "type": "string"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1326,7 +1453,7 @@
  },
  {
   "name": "mister_launch",
-  "description": "Launch a .mra (name or /media/fat path) through menu.rbf, so the FPGA really reloads, then\nwait until /tmp/CORENAME names the game (its <setname>); an error if it stays at MENU.\nA name resolves to _Arcade/_<folder>/ or _Arcade/, never a _Organized link. check=True first\nrefuses when no .rbf matches, another file outranks your deploys, or zips are missing.",
+  "description": "Launch a .mra (name or /media/fat path) through menu.rbf, so the FPGA really reloads, then\nwait until /tmp/CORENAME names the game (its <setname>); an error if it stays at MENU.\nA name resolves to _Arcade/_<folder>/ or _Arcade/, never a _Organized link. check=True first\nrefuses when no .rbf matches, another file outranks your deploys, or zips are missing.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1346,6 +1473,11 @@
      "default": true,
      "title": "Check",
      "type": "boolean"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1416,9 +1548,15 @@
  },
  {
   "name": "mister_osd",
-  "description": "Toggle the OSD (raw keycode 88; the named f12 route returns 200 and does nothing).",
+  "description": "Toggle the OSD (raw keycode 88; the named f12 route returns 200 and does nothing).\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
-   "properties": {},
+   "properties": {
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
+    }
+   },
    "title": "mister_osdArguments",
    "type": "object"
   },
@@ -1433,6 +1571,38 @@
     "result"
    ],
    "title": "mister_osdOutput",
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false
+  }
+ },
+ {
+  "name": "mister_key",
+  "description": "Tap keys on the board through the Remote API, in order, gap_ms apart (50 to 5000): OSD\nnavigation (up, down, left, right, enter, esc), or the keys a core maps. Each item is a name\n(a-z, 0-9, f1-f12, esc, enter, space, tab, backspace, arrows, home, end, pgup, pgdn, lctrl, lshift,\nlalt) or a Linux input code number (as mister_osd's 88). A tap only: the API has no way to hold\na key, and nothing here mounts an image. Takes the keyboard from whoever is at the board. Stops at\nthe first request the board refuses and says which.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
+  "inputSchema": {
+   "properties": {
+    "keys": {
+     "items": {},
+     "title": "Keys",
+     "type": "array"
+    },
+    "gap_ms": {
+     "default": 200,
+     "title": "Gap Ms",
+     "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
+    }
+   },
+   "required": [
+    "keys"
+   ],
+   "title": "mister_keyArguments",
    "type": "object"
   },
   "annotations": {
@@ -1508,7 +1678,7 @@
  },
  {
   "name": "mister_put",
-  "description": "Copy a local file to the device, into _Arcade, games, config or screenshots. Overwrites.\nA job: the file is uploaded to `remote`.partial, its size checked against the local file,\nthen renamed over `remote`, so a failed or cancelled upload leaves `remote` as it was.\nWaits up to wait_s (at most 240); a large file returns a job id, and jobs_status reports the\nresult and the log has pscp's progress (about 2.5 MB/s sustained alone; uploads at the same\ntime slow each other, so send large files one at a time). Missing directories are created.",
+  "description": "Copy a local file to the device, into _Arcade, games, config or screenshots. Overwrites.\nA job: the file is uploaded to `remote`.partial, its size checked against the local file,\nthen renamed over `remote`, so a failed or cancelled upload leaves `remote` as it was.\nWaits up to wait_s (at most 240); a large file returns a job id, and jobs_status reports the\nresult and the log has pscp's progress (about 2.5 MB/s sustained alone; uploads at the same\ntime slow each other, so send large files one at a time). Missing directories are created.\nresume=True: a failed or cancelled upload keeps `remote`.partial, and the next call with\nresume=True appends only the missing bytes (over plink, so not as fast as the first pass) after\nchecking that the partial is the start of the local file; if it is not, it starts again. Use\nthe same local file both times; a size or content change is caught by that check.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "local": {
@@ -1523,6 +1693,16 @@
      "default": 60,
      "title": "Wait S",
      "type": "integer"
+    },
+    "resume": {
+     "default": false,
+     "title": "Resume",
+     "type": "boolean"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1539,11 +1719,16 @@
  },
  {
   "name": "mister_rm_config",
-  "description": "Delete one file under /media/fat/config/ on the device (a bad .nvm or .CFG, say). Refuses a path\noutside that folder, one with '..', a directory, a symlink, or a missing file; no wildcards, one\nfile per call. The file is gone: no copy is kept.",
+  "description": "Delete one file under /media/fat/config/ on the device (a bad .nvm or .CFG, say). Refuses a path\noutside that folder, one with '..', a directory, a symlink, or a missing file; no wildcards, one\nfile per call. The file is gone: no copy is kept.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "remote": {
      "title": "Remote",
+     "type": "string"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
      "type": "string"
     }
    },
@@ -1560,7 +1745,7 @@
  },
  {
   "name": "mister_install_main",
-  "description": "Install an alternate Main binary, /media/fat/<name> (MiSTer_<something>, the file a\nMiSTer.ini section's main= names; never MiSTer itself). local: a 32-bit ARM ELF; it is\nuploaded to a temporary name, its md5 checked on the board, the old binary kept as\n<name>.prev and the new one renamed over it. restore=True puts <name>.prev back instead.\nReturns the md5 on the board and the Main binaries running before. Main re-execs the binary\nwhen the running one's path differs from the core's main= (user_io.cpp), and a replaced\nrunning binary reads as '<path> (deleted)', so the next launch of a core in that section\nstarts the new one.",
+  "description": "Install an alternate Main binary, /media/fat/<name> (MiSTer_<something>, the file a\nMiSTer.ini section's main= names; never MiSTer itself). local: a 32-bit ARM ELF; it is\nuploaded to a temporary name, its md5 checked on the board, the old binary kept as\n<name>.prev and the new one renamed over it. restore=True puts <name>.prev back instead.\nReturns the md5 on the board and the Main binaries running before. Main re-execs the binary\nwhen the running one's path differs from the core's main= (user_io.cpp), and a replaced\nrunning binary reads as '<path> (deleted)', so the next launch of a core in that section\nstarts the new one.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "name": {
@@ -1576,6 +1761,11 @@
      "default": false,
      "title": "Restore",
      "type": "boolean"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1621,7 +1811,7 @@
  },
  {
   "name": "mister_memdump",
-  "description": "Copy physical-memory ranges (DDR3: state dumps, VRAM), concatenated in the order given,\ninto a new file on the MiSTer; fetch it with mister_get(remote), which then deletes it.\nranges: [{\"addr\": \"0x34000000\", \"size\": \"0x2620000\"}, ...], addresses page-aligned (4 KB),\nall below 0x40000000. Uses mmap (read() on /dev/mem fails above the kernel's memory). Returns\nthe file's path, each range's offset in it, and expires_min: an unread dump is deleted after\nthat. Refuses when /tmp lacks the room.",
+  "description": "Copy physical-memory ranges (DDR3: state dumps, VRAM), concatenated in the order given,\ninto a new file on the MiSTer; fetch it with mister_get(remote), which then deletes it.\nranges: [{\"addr\": \"0x34000000\", \"size\": \"0x2620000\"}, ...], addresses page-aligned (4 KB),\nall below 0x40000000. Uses mmap (read() on /dev/mem fails above the kernel's memory). Returns\nthe file's path, each range's offset in it, and expires_min: an unread dump is deleted after\nthat. Refuses when /tmp lacks the room.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "ranges": {
@@ -1638,6 +1828,11 @@
      "default": 120,
      "title": "Timeout S",
      "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1653,13 +1848,18 @@
  },
  {
   "name": "mister_reboot",
-  "description": "Reboot the MiSTer. Needs confirm=true.",
+  "description": "Reboot the MiSTer. Needs confirm=true.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "confirm": {
      "default": false,
      "title": "Confirm",
      "type": "boolean"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "title": "mister_rebootArguments",
@@ -1685,7 +1885,7 @@
  },
  {
   "name": "probe_read",
-  "description": "scripts/probe.py read: ISSP probes over JTAG under the machine-wide lock (waits for running\nQuartus/ModelSim). Each line is tagged <core>|<build>|<set>| from the device; check it is\nthis core.",
+  "description": "scripts/probe.py read: ISSP probes over JTAG under the machine-wide lock (waits for running\nQuartus/ModelSim). Each line is tagged <core>|<build>|<set>| from the device; check it is\nthis core.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1716,6 +1916,11 @@
      "default": 120,
      "title": "Wait S",
      "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1731,7 +1936,7 @@
  },
  {
   "name": "probe_issp",
-  "description": "scripts/read_issp.py <instance> [clear|set <v>|pulse <v>|<hook> <args>]: decode an instance,\nor drive its source and leave it (set) or return it to 0 (pulse). Any other action is one of\nthe core's registered hooks (scripts/issp_hooks.tcl, `proc hook_<action>`), run in the same\nsession after the decode; value is its arguments, space-separated. `output` is the last 6000\ncharacters; `log_path` is the whole output, for a core script to convert (KonamiGX's memdump).",
+  "description": "scripts/read_issp.py <instance> [clear|set <v>|pulse <v>|<hook> <args>]: decode an instance,\nor drive its source and leave it (set) or return it to 0 (pulse). Any other action is one of\nthe core's registered hooks (scripts/issp_hooks.tcl, `proc hook_<action>`), run in the same\nsession after the decode; value is its arguments, space-separated. `output` is the last 6000\ncharacters; `log_path` is the whole output, for a core script to convert (KonamiGX's memdump).\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1756,6 +1961,11 @@
      "default": 120,
      "title": "Wait S",
      "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [
@@ -1772,7 +1982,7 @@
  },
  {
   "name": "probe_sequence",
-  "description": "ISSP steps in one quartus_stp session, under the machine-wide JTAG lock, so a clear, a\ntimed run and a read are one measurement. Steps, in order: {\"clear\": id}, {\"set\": id,\n\"value\": n}, {\"pulse\": id, \"value\": n}, {\"sleep\": seconds}, {\"read\": id}. Each read returns\nt_ms (since the session started), the raw bits, and fields decoded with the instance's table\nin the core's scripts/issp_fields.tcl. `tag` is <core>|<build>|<set>| from the device.",
+  "description": "ISSP steps in one quartus_stp session, under the machine-wide JTAG lock, so a clear, a\ntimed run and a read are one measurement. Steps, in order: {\"clear\": id}, {\"set\": id,\n\"value\": n}, {\"pulse\": id, \"value\": n}, {\"sleep\": seconds}, {\"read\": id}. Each read returns\nt_ms (since the session started), the raw bits, and fields decoded with the instance's table\nin the core's scripts/issp_fields.tcl. `tag` is <core>|<build>|<set>| from the device.\n    owner: your name in board_lock, needed while you hold the board; refused while another owner holds it.",
   "inputSchema": {
    "properties": {
     "core": {
@@ -1791,6 +2001,11 @@
      "default": 120,
      "title": "Wait S",
      "type": "integer"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
     }
    },
    "required": [

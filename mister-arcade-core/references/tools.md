@@ -38,6 +38,22 @@ driver is `MACHINE_IMPERFECT_GRAPHICS`; log departures in `docs/MAME_KLUDGES.md`
 
 ## MiSTer control
 
+Several sessions share one board. Lock it first, and pass the same `owner` to every call:
+
+```
+board_lock(owner="<session title>", purpose="VF4 frame-rate comparison", minutes=30)
+mister_launch(core, "Game Title (set 1)", owner="<session title>")
+board_release(owner="<session title>")
+```
+
+- Take it before anything that launches, uploads, deploys, presses keys or uses JTAG, with the real
+  purpose and a realistic time. A timing measurement holds it for the whole run: any other launch or
+  upload spoils it. `board_extend` adds time; release as soon as you are done.
+- Refused because another owner holds it: `board_reserve` a turn and watch `locks_status`. A turn not
+  taken up within 5 minutes is dropped. Never work round a refusal, by ssh, a script, or
+  another session's `owner`. `board_release(force=True)` is only for when the user asks for it.
+- `mister_state`, `mister_ls`, `mister_get`, `mister_screenshot` and `mister_playing` need no lock.
+
 MCP tools over SSH and MiSTer Remote (wizzomafizzo/mrext, port 8182):
 
 ```

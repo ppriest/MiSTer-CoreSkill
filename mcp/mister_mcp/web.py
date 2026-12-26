@@ -7,9 +7,10 @@ Quartus/ModelSim state, jobs, deploys and recent calls; logs download from it.
     /api/jobs/<id>            a job's status and log tail
     /download/jobs/<id>/log.txt, /download/<file>   files, as attachments
     POST /api/jobs/<id>/cancel   the page's Cancel button: the same as the jobs_cancel tool
+    POST /api/board/release   the page's Release button: ends whoever's board lock it is
 
-Read-only apart from that one POST. Requests whose Host or Origin is not this machine are
-refused, so a web page elsewhere cannot read this one through DNS rebinding; the POST also
+Read-only apart from those POSTs. Requests whose Host or Origin is not this machine are
+refused, so a web page elsewhere cannot read this one through DNS rebinding; a POST also
 needs the X-Mister-UI header, which a page on another origin cannot send without a CORS
 preflight this server does not answer.
 """
@@ -25,6 +26,7 @@ from urllib.parse import urlparse
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
+from . import boardlock as BL
 from . import cores as C
 from . import jobs as J
 from . import registry as REG
@@ -241,6 +243,7 @@ def routes(core_settings, calls_path):
             "locks": {"jtag_held": {"pid": held[0], "what": held[1]} if held else None,
                       "jtag_waiting": [{"pid": p, "what": w} for p, w in hwlock.waiting_sessions()],
                       "quartus_modelsim": hwlock.quartus_processes()},
+            "board_lock": BL.status(),
             "board": MONITOR.snapshot(), "jobs": jobs, "cores": cores, "deploys": _deploys(30), "calls": calls[::-1],
             "files": {k: {"size": p.stat().st_size} for k, p in files.items() if p.exists()}})
 
@@ -261,6 +264,14 @@ def routes(core_settings, calls_path):
             return PlainTextResponse("missing X-Mister-UI header", status_code=403)
         return JSONResponse(J.cancel(request.path_params["id"]))
 
+    def board_release(request):
+        if request.headers.get("x-mister-ui") != "1":
+            return PlainTextResponse("missing X-Mister-UI header", status_code=403)
+        h = BL.status()["holder"]
+        if not h or h["owner"] != request.query_params.get("owner"):
+            raise ToolError("the board's holder has changed; look again")
+        return JSONResponse(BL.release(force=True))
+
     def job_log(request):
         jid = request.path_params["id"]
         p = J._dir(jid) / "log.txt"
@@ -279,7 +290,8 @@ def routes(core_settings, calls_path):
                             headers={"Cache-Control": "no-store"})
 
     return [Route("/", _guard(page)), Route("/api/state", _guard(state)),
-            Route("/api/board", _guard(board)), Route("/api/jobs/{id}", _guard(job)),
+            Route("/api/board", _guard(board)),
+            Route("/api/board/release", _guard(board_release), methods=["POST"]), Route("/api/jobs/{id}", _guard(job)),
             Route("/api/jobs/{id}/cancel", _guard(job_cancel), methods=["POST"]),
             Route("/download/jobs/{id}/log.txt", _guard(job_log)),
             Route("/download/{name}", _guard(download))]

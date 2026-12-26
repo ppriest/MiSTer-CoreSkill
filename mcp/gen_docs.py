@@ -12,7 +12,7 @@ from mister_mcp.server import server
 HERE = Path(__file__).resolve().parent
 GROUPS = [("jobs", "Cores, jobs and locks", ("cores_", "core_", "calls_", "jobs_", "locks_")), ("build", "Builds", ("build_",)),
           ("sim", "Simulation", ("sim_",)), ("mame", "MAME", ("mame_",)),
-          ("mister", "MiSTer", ("mister_",)), ("probe", "Probes (JTAG)", ("probe_",))]
+          ("board", "The board lock", ("board_",)), ("mister", "MiSTer", ("mister_",)), ("probe", "Probes (JTAG)", ("probe_",))]
 
 
 def type_of(p):

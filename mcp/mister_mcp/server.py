@@ -5,6 +5,7 @@ jobs, the call log and hwlock's JTAG markers, which the core's own scripts take.
 Every tool takes `core` (repository directory, short name or path) where a core is involved.
 """
 import functools
+import inspect
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from . import board as B
+from . import boardlock as BL
 from . import cores as C
 from . import jobs as J
 from . import registry as REG
@@ -54,17 +56,28 @@ def _record(entry):
         pass                                  # the log must never fail a call
 
 
-def tool(annotations=ACT):
+def tool(annotations=ACT, board=False):
     """Register a tool. Every failure reaches the caller as text: the SDK hides an unexpected
     exception's message, and coretools reports missing settings with sys.exit. Every call is
-    recorded in calls.jsonl (calls_log reads it)."""
+    recorded in calls.jsonl (calls_log reads it).
+    board: the call changes the board or takes its JTAG. It gets an `owner` argument, and is
+    refused while someone else holds the board lock (boardlock.py)."""
     def deco(fn):
         @functools.wraps(fn)
         def wrapped(*a, **kw):
             t0 = time.time()
             entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "tool": fn.__name__, "args": kw}
             try:
+                note = None
+                if board:
+                    kw = dict(kw)
+                    owner = kw.pop("owner", "")
+                    if not kw.get("dry_run"):
+                        note = BL.check(owner)
                 out = fn(*a, **kw)
+                if note:
+                    out = dict(out, board_lock=note) if isinstance(out, dict) else \
+                        f"{out}\nboard_lock: {json.dumps(note)}"
                 entry["ok"] = True
                 if isinstance(out, dict):
                     entry.update({k: out[k] for k in ("id", "state", "returncode") if k in out})
@@ -83,6 +96,13 @@ def tool(annotations=ACT):
                 entry["s"] = round(time.time() - t0, 2)
                 if fn.__name__ != "calls_log":
                     _record(entry)
+        if board:
+            sig = inspect.signature(fn)
+            wrapped.__signature__ = sig.replace(parameters=[*sig.parameters.values(), inspect.Parameter(
+                "owner", inspect.Parameter.KEYWORD_ONLY, default="", annotation=str)])
+            wrapped.__annotations__ = dict(fn.__annotations__, owner=str)
+            wrapped.__doc__ = fn.__doc__.rstrip() + ("\n    owner: your name in board_lock, needed while you "
+                                                     "hold the board; refused while another owner holds it.")
         return server.tool(annotations=annotations)(wrapped)
     return deco
 
@@ -160,16 +180,30 @@ def core_settings_set(core: str, key: str, value: str = "") -> dict:
 
 
 @tool(ACT)
-def core_register(core: str) -> dict:
+def core_register(core: str, worktree: str = "") -> dict:
     """Register the core's parameters with the server: scripts/core.json (.mra folder, held-back
     sets, required instances and macros, stage copies, default probe instance, STA clock),
     scripts/issp_fields.tcl (probe field tables) and scripts/issp_hooks.tcl (the core's own
     probe_issp commands, `proc hook_<name> {idx args}`). Validates them and stores a copy;
     build_start, mister_deploy, probe_* and build_worst_paths run from that copy and refuse while
     any file differs from it. Call it after every change to one. Returns what was registered and
-    any warnings; refuses, registering nothing, on a problem."""
+    any warnings; refuses, registering nothing, on a problem.
+    worktree: the path of another worktree of the core's repository to read the files from, for
+    work on a branch that is not checked out in the core's folder (its probe instances, say). The
+    registration then follows that worktree: it is stale when that worktree's files change, and
+    the next core_register without worktree goes back to the checkout."""
     root = C.resolve(core)
-    return REG.register(root, branch=_git_branch(root))
+    src, branch = None, _git_branch(root)
+    if worktree:
+        src = Path(worktree).resolve()
+        if not src.is_dir():
+            raise ToolError(f"no directory {worktree}")
+        gd = [subprocess.run(["git", "-C", str(d), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True, **C.NO_WINDOW).stdout.strip() for d in (root, src)]
+        if not gd[0] or Path(gd[0]).resolve() != Path(gd[1] or "?").resolve():
+            raise ToolError(f"{src} is not a worktree of {root.name}'s repository")
+        branch = _git_branch(src)
+    return REG.register(root, branch=branch, src=src)
 
 
 @tool(RO)
@@ -180,7 +214,7 @@ def core_config(core: str) -> dict:
     registering."""
     root = C.resolve(core)
     st = REG.status(root)
-    cfg, tables, problems, warnings = REG.validate(root)
+    cfg, tables, problems, warnings = REG.validate(root, REG.source(root))
     hooks = cfg.pop("_hooks")
     st["files_now"] = {"config": cfg, "tables": {k: len(v) for k, v in tables.items()}, "hooks": hooks,
                        "problems": problems, "warnings": warnings}
@@ -271,14 +305,55 @@ def jobs_cancel(job: str) -> dict:
 
 @tool(RO)
 def locks_status() -> dict:
-    """JTAG marker, queued JTAG sessions, running Quartus/ModelSim processes, active jobs."""
+    """Who holds the MiSTer board (board_lock) and who is queued for it, JTAG marker, queued JTAG
+    sessions, running Quartus/ModelSim processes, active jobs."""
     import hwlock
     held = hwlock.read_marker()
-    return {"jtag_held": {"pid": held[0], "what": held[1]} if held else None,
+    return {"board_lock": BL.status(),
+            "jtag_held": {"pid": held[0], "what": held[1]} if held else None,
             "jtag_waiting": [{"pid": p, "what": w} for p, w in hwlock.waiting_sessions()],
             "quartus_modelsim": hwlock.quartus_processes(),
             "active_jobs": [{k: j[k] for k in ("id", "kind", "core", "elapsed_s")}
                             for j in J.listing(50, active_only=True)]}
+
+
+# ---------------------------------------------------------------- the board lock
+
+@tool(ACT)
+def board_lock(owner: str, purpose: str, minutes: int) -> dict:
+    """Take the MiSTer board for `owner` (your session's title or id, the same in every call) for 1 to
+    240 minutes. Take it before anything that launches, uploads, deploys, presses keys or uses JTAG,
+    with the real purpose and a realistic time, and board_release it when done; hold it for the
+    whole of a timing measurement. While it is held, every tool that changes the board is refused
+    unless it is passed the holder's owner; reads (mister_state, mister_ls, mister_get,
+    mister_screenshot, mister_playing) stay open. Refused, naming the holder, purpose and minutes
+    left, while another owner holds it: board_reserve a turn then, do not work round it. It ends by
+    itself when the time is up. With a reservation whose turn has come, this takes it up."""
+    return BL.lock(owner, purpose, minutes)
+
+
+@tool(ACT)
+def board_extend(owner: str, minutes: int) -> dict:
+    """Add minutes to the board lock you hold (at most 240 ahead). `queue` shows who is waiting."""
+    return BL.extend(owner, minutes)
+
+
+@tool(ACT)
+def board_reserve(owner: str, purpose: str, minutes: int) -> dict:
+    """Queue for the MiSTer board while another owner holds it (a free board is locked at once:
+    granted). Returns your position and the expected start. When the holder releases or its time is
+    up, the board passes to the head of the queue. Nothing calls you: check locks_status, and make a
+    call with your owner (board_lock, or any board tool) within 5 minutes of your turn or it is
+    dropped. Reserving again changes the purpose and minutes and keeps your place."""
+    return BL.reserve(owner, purpose, minutes)
+
+
+@tool(ACT)
+def board_release(owner: str = "", force: bool = False) -> dict:
+    """Release the board lock you hold, or withdraw your reservation; the board passes to the next in
+    the queue. force=True ends another owner's lock: only when the user asked for that in this
+    session, never on your own judgement or another session's word."""
+    return BL.release(owner, force)
 
 
 # ---------------------------------------------------------------- builds
@@ -904,13 +979,15 @@ def mister_state(core: str = "", live: bool = False) -> dict:
     """What the MiSTer is running (/tmp/RBFNAME, CORENAME, FULLPATH) and, given a core, whether it
     is that core's build. The server reads it every 10 s on its one SSH connection, and this
     returns that reading (`checked`, `age_s`; `since` is when this core was first seen) without
-    touching the board. live=True reads the board now."""
+    touching the board. live=True reads the board now. board_lock: who holds the board, for what,
+    the minutes left, and the queue."""
     root = C.resolve(core) if core else None
     snap = MONITOR.snapshot()
     if live or snap["age_s"] is None or snap["age_s"] > 3 * MONITOR_POLL:
         MONITOR.read()                        # no monitor (--stdio) or stale: read now
         snap = MONITOR.snapshot()
     s = {k: snap[k] for k in ("rbf", "setname", "path", "checked", "age_s", "since")}
+    s["board_lock"] = BL.status()
     if root:
         mine = C.coretools.project(root)
         s["is_this_core"] = bool(s["rbf"]) and re.sub(r"^Arcade-|_\d{8}.*$", "", s["rbf"]) == mine
@@ -943,7 +1020,7 @@ def _rbf_stem(root, rev, stem):
     return stem
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def mister_hold(core: str, number: int, rev: str = "", stem: str = "", dry_run: bool = False) -> dict:
     """Hold back the numbered deploys of one core on the board: files <stem>_<N>.rbf in _Arcade/cores
     with N above `number` get a .hold suffix, so MiSTer no longer picks them; those with N at or below
@@ -988,7 +1065,7 @@ def mister_hold(core: str, number: int, rev: str = "", stem: str = "", dry_run: 
             "unchanged": same, "skipped": skipped}
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def mister_deploy(core: str, rev: str = "", stem: str = "", mra_only: bool = False,
                   rbf_only: bool = False, allow_timing_miss: bool = False, dry_run: bool = False,
                   wait_s: int = 180, seed: int | None = None, stage: str = "") -> dict:
@@ -1013,7 +1090,7 @@ def mister_deploy(core: str, rev: str = "", stem: str = "", mra_only: bool = Fal
     return st
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def mister_launch(core: str, mra: str, bounce: bool = True, check: bool = True) -> dict:
     """Launch a .mra (name or /media/fat path) through menu.rbf, so the FPGA really reloads, then
     wait until /tmp/CORENAME names the game (its <setname>); an error if it stays at MENU.
@@ -1058,11 +1135,51 @@ def mister_playing() -> str:
     return B.Board().get("/games/playing")
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def mister_osd() -> str:
     """Toggle the OSD (raw keycode 88; the named f12 route returns 200 and does nothing)."""
     B.Board().post("/controls/keyboard-raw/88")
     return "OSD toggled"
+
+
+KEYS = {"esc": 1, "enter": 28, "space": 57, "tab": 15, "backspace": 14, "up": 103, "down": 108,
+        "left": 105, "right": 106, "home": 102, "end": 107, "pgup": 104, "pgdn": 109,
+        "lctrl": 29, "lshift": 42, "lalt": 56, "f12": 88}
+KEYS.update({str(d): 2 + (d - 1) % 10 for d in range(10)})                       # 1..9, 0
+KEYS.update(dict(zip("qwertyuiop", range(16, 26))), **dict(zip("asdfghjkl", range(30, 39))),
+            **dict(zip("zxcvbnm", range(44, 51))))
+KEYS.update({f"f{i}": 58 + i for i in range(1, 11)})                              # f1..f10
+
+
+@tool(ACT, board=True)
+def mister_key(keys: list, gap_ms: int = 200) -> dict:
+    """Tap keys on the board through the Remote API, in order, gap_ms apart (50 to 5000): OSD
+    navigation (up, down, left, right, enter, esc), or the keys a core maps. Each item is a name
+    (a-z, 0-9, f1-f12, esc, enter, space, tab, backspace, arrows, home, end, pgup, pgdn, lctrl, lshift,
+    lalt) or a Linux input code number (as mister_osd's 88). A tap only: the API has no way to hold
+    a key, and nothing here mounts an image. Takes the keyboard from whoever is at the board. Stops at
+    the first request the board refuses and says which."""
+    if not keys or len(keys) > 200 or not 50 <= gap_ms <= 5000:
+        raise ToolError("keys: 1 to 200 items; gap_ms: 50 to 5000")
+    codes = []
+    for k in keys:
+        c = k if isinstance(k, int) else KEYS.get(str(k).lower())
+        if c is None and str(k).isdigit() and 1 <= int(k) <= 255 and not str(k) in KEYS:
+            c = int(k)
+        if not isinstance(c, int) or not 1 <= c <= 255:
+            raise ToolError(f"unknown key {k!r}")
+        codes.append(c)
+    b = B.Board()
+    sent = []
+    for i, c in enumerate(codes):
+        try:
+            b.post(f"/controls/keyboard-raw/{c}")
+        except Exception as e:
+            raise ToolError(f"key {keys[i]!r} (code {c}) refused after {len(sent)} sent: {e}")
+        sent.append(c)
+        if i < len(codes) - 1:
+            time.sleep(gap_ms / 1000)
+    return {"sent": sent}
 
 
 @tool(RO)
@@ -1106,21 +1223,25 @@ def mister_get(remote: str, local: str = "", keep: bool = False, wait_s: int = 1
     return _xfer("get", dst.resolve(), q, wait_s, ["rm"] if B.DUMP.match(q) and not keep else [])
 
 
-@tool(DESTRUCTIVE)
-def mister_put(local: str, remote: str, wait_s: int = 60) -> dict:
+@tool(DESTRUCTIVE, board=True)
+def mister_put(local: str, remote: str, wait_s: int = 60, resume: bool = False) -> dict:
     """Copy a local file to the device, into _Arcade, games, config or screenshots. Overwrites.
     A job: the file is uploaded to `remote`.partial, its size checked against the local file,
     then renamed over `remote`, so a failed or cancelled upload leaves `remote` as it was.
     Waits up to wait_s (at most 240); a large file returns a job id, and jobs_status reports the
     result and the log has pscp's progress (about 2.5 MB/s sustained alone; uploads at the same
-    time slow each other, so send large files one at a time). Missing directories are created."""
+    time slow each other, so send large files one at a time). Missing directories are created.
+    resume=True: a failed or cancelled upload keeps `remote`.partial, and the next call with
+    resume=True appends only the missing bytes (over plink, so not as fast as the first pass) after
+    checking that the partial is the start of the local file; if it is not, it starts again. Use
+    the same local file both times; a size or content change is caught by that check."""
     q = B.checked_path(remote, write=True)
     if not Path(local).is_file():
         raise ToolError(f"no file {local}")
-    return _xfer("put", Path(local).resolve(), q, wait_s)
+    return _xfer("put", Path(local).resolve(), q, wait_s, ["resume"] if resume else [])
 
 
-@tool(DESTRUCTIVE)
+@tool(DESTRUCTIVE, board=True)
 def mister_rm_config(remote: str) -> dict:
     """Delete one file under /media/fat/config/ on the device (a bad .nvm or .CFG, say). Refuses a path
     outside that folder, one with '..', a directory, a symlink, or a missing file; no wildcards, one
@@ -1141,7 +1262,7 @@ def mister_rm_config(remote: str) -> dict:
     return {"deleted": q}
 
 
-@tool(DESTRUCTIVE)
+@tool(DESTRUCTIVE, board=True)
 def mister_install_main(name: str, local: str = "", restore: bool = False) -> dict:
     """Install an alternate Main binary, /media/fat/<name> (MiSTer_<something>, the file a
     MiSTer.ini section's main= names; never MiSTer itself). local: a 32-bit ARM ELF; it is
@@ -1167,7 +1288,7 @@ def mister_devmem(addr: str, words: int = 1, width: int = 32) -> dict:
     return {"words": B.Board().devmem(addr, words, width)}
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def mister_memdump(ranges: list[dict[str, str]], timeout_s: int = 120) -> dict:
     """Copy physical-memory ranges (DDR3: state dumps, VRAM), concatenated in the order given,
     into a new file on the MiSTer; fetch it with mister_get(remote), which then deletes it.
@@ -1184,7 +1305,7 @@ def mister_memdump(ranges: list[dict[str, str]], timeout_s: int = 120) -> dict:
     return B.Board().memdump(pairs, timeout=max(10, min(int(timeout_s), 600)))
 
 
-@tool(DESTRUCTIVE)
+@tool(DESTRUCTIVE, board=True)
 def mister_reboot(confirm: bool = False) -> str:
     """Reboot the MiSTer. Needs confirm=true."""
     if not confirm:
@@ -1207,7 +1328,7 @@ def _probe_job(root, script, args, wait_s):
     return st
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def probe_read(core: str, instance: str = "", fields: list[str] | None = None,
                wait_s: int = 120) -> dict:
     """scripts/probe.py read: ISSP probes over JTAG under the machine-wide lock (waits for running
@@ -1219,7 +1340,7 @@ def probe_read(core: str, instance: str = "", fields: list[str] | None = None,
     return _probe_job(root, "probe.py", args, wait_s)
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def probe_issp(core: str, instance: str, action: str = "", value: str = "",
                wait_s: int = 120) -> dict:
     """scripts/read_issp.py <instance> [clear|set <v>|pulse <v>|<hook> <args>]: decode an instance,
@@ -1251,7 +1372,7 @@ def _sequence_result(jid):
     return None
 
 
-@tool(ACT)
+@tool(ACT, board=True)
 def probe_sequence(core: str, steps: list[dict], wait_s: int = 120) -> dict:
     """ISSP steps in one quartus_stp session, under the machine-wide JTAG lock, so a clear, a
     timed run and a read are one measurement. Steps, in order: {"clear": id}, {"set": id,

@@ -75,7 +75,8 @@ into those two files and the copy deleted.
 | deploy, check an `.mra`, launch, screenshot | `mister_deploy`, `mister_check_mra`, `mister_launch`, `mister_screenshot` |
 | board state, files, memory, reboot | `mister_state`, `mister_playing`, `mister_osd`, `mister_ls`, `mister_get`, `mister_put`, `mister_devmem`, `mister_memdump` (DDR3 ranges to a file), `mister_install_main` (an alternate Main, `/media/fat/MiSTer_<name>`), `mister_reboot` |
 | ISSP probes | `probe_read`, `probe_issp`, `probe_sequence` |
-| JTAG and Quartus/ModelSim state | `locks_status` |
+| take the shared board before using it, queue for it, give it back | `board_lock`, `board_extend`, `board_reserve`, `board_release` |
+| who holds the board, JTAG and Quartus/ModelSim state | `locks_status` |
 | a core's tool paths | `core_settings`, `core_settings_set` |
 | a core's parameters (`core.json`, `issp_fields.tcl`) | `core_register`, `core_config` |
 | jobs and the call log | `jobs_list`, `jobs_status`, `jobs_log`, `jobs_stream_url`, `jobs_cancel`, `calls_log` |
@@ -246,6 +247,9 @@ Through the MCP server (above).
 - Build with `build_start` (snapshot of HEAD in a worktree, refuses a dirty tree, gates on slack
   and on `scripts/core.json`'s `required_instances` and `required_macros`). Never compile in the
   tree.
+- `board_lock` before anything that launches, uploads, deploys, presses keys or uses JTAG (purpose,
+  realistic minutes, the same `owner` in every call), for the whole of a timing measurement;
+  `board_release` when done. If refused, `board_reserve`; never work round it (`references/tools.md`).
 - `mister_deploy` to the MiSTer; `mister_launch`, `mister_screenshot` to run a game and see it.
 - ISSP probes only in the `_stp` revision, read with `probe_read`, `probe_issp` or
   `probe_sequence`, which take `hwlock.py`: JTAG during a Quartus compile has bugchecked the
