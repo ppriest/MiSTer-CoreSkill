@@ -6,6 +6,7 @@ Quartus/ModelSim state, jobs, deploys and recent calls; logs download from it.
     /api/board                read what the MiSTer is running now (/api/state has the monitor's last reading)
     /api/jobs/<id>            a job's status and log tail
     /download/jobs/<id>/log.txt, /download/<file>   files, as attachments
+    /api/board/turn?owner=    200 when owner has the board or is not queued, 409 while it waits (board_reserve)
     POST /api/jobs/<id>/cancel   the page's Cancel button: the same as the jobs_cancel tool
     POST /api/board/release   the page's Release button: ends whoever's board lock it is
 
@@ -264,6 +265,10 @@ def routes(core_settings, calls_path):
             return PlainTextResponse("missing X-Mister-UI header", status_code=403)
         return JSONResponse(J.cancel(request.path_params["id"]))
 
+    def board_turn(request):
+        over, text = BL.turn(request.query_params.get("owner", ""))
+        return PlainTextResponse(text + "\n", status_code=200 if over else 409)
+
     def board_release(request):
         if request.headers.get("x-mister-ui") != "1":
             return PlainTextResponse("missing X-Mister-UI header", status_code=403)
@@ -291,6 +296,7 @@ def routes(core_settings, calls_path):
 
     return [Route("/", _guard(page)), Route("/api/state", _guard(state)),
             Route("/api/board", _guard(board)),
+            Route("/api/board/turn", _guard(board_turn)),
             Route("/api/board/release", _guard(board_release), methods=["POST"]), Route("/api/jobs/{id}", _guard(job)),
             Route("/api/jobs/{id}/cancel", _guard(job_cancel), methods=["POST"]),
             Route("/download/jobs/{id}/log.txt", _guard(job_log)),

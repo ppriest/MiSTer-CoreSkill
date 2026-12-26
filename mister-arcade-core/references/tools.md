@@ -49,8 +49,9 @@ board_release(owner="<session title>")
 - Take it before anything that launches, uploads, deploys, presses keys or uses JTAG, with the real
   purpose and a realistic time. A timing measurement holds it for the whole run: any other launch or
   upload spoils it. `board_extend` adds time; release as soon as you are done.
-- Refused because another owner holds it: `board_reserve` a turn and watch `locks_status`. A turn not
-  taken up within 5 minutes is dropped. Never work round a refusal, by ssh, a script, or
+- Refused because another owner holds it: `board_reserve` a turn and run the `wait_command` it
+  returns with Bash `run_in_background`; it ends when the turn comes. A turn not taken up within 5
+  minutes is dropped, and the next in the queue gets the board. Never work round a refusal, by ssh, a script, or
   another session's `owner`. `board_release(force=True)` is only for when the user asks for it.
 - `mister_state`, `mister_ls`, `mister_get`, `mister_screenshot` and `mister_playing` need no lock.
 

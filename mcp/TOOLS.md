@@ -426,7 +426,7 @@ Add minutes to the board lock you hold (at most 240 ahead). `queue` shows who is
 
 *acts*
 
-Queue for the MiSTer board while another owner holds it (a free board is locked at once: granted). Returns your position and the expected start. When the holder releases or its time is up, the board passes to the head of the queue. Nothing calls you: check locks_status, and make a call with your owner (board_lock, or any board tool) within 5 minutes of your turn or it is dropped. Reserving again changes the purpose and minutes and keeps your place.
+Queue for the MiSTer board while another owner holds it (a free board is locked at once: granted). Returns your position and the expected start. When the holder releases or its time is up, the board passes to the head of the queue. Run the returned wait_command with Bash run_in_background: it ends when your turn comes, which wakes you. Then make a call with your owner (board_lock, or any board tool) within 5 minutes or the turn is dropped (locks_status lists it under missed). Reserving again changes the purpose and minutes and keeps your place.
 
 | Argument | Type | Default |
 |---|---|---|

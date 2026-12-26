@@ -9,6 +9,7 @@ import json
 import os
 import threading
 import time
+from urllib.parse import quote
 
 from . import jobs as J
 from .cores import ToolError
@@ -16,15 +17,17 @@ from .cores import ToolError
 PATH = J.STATE / "board_lock.json"
 MAX_MIN = 240                    # longest single lock, reservation or extension
 CLAIM_MIN = 5                    # a reservation's turn is dropped if its owner makes no call in this time
+MISSED_MIN = 60                  # how long a dropped turn is still reported
 _LOCK = threading.RLock()
 
 
 def _load():
     try:
         s = json.loads(PATH.read_text(encoding="utf-8"))
-        return {"holder": s.get("holder"), "queue": s.get("queue") or []}
+        return {"holder": s.get("holder"), "queue": s.get("queue") or [],
+                "missed": s.get("missed") or []}
     except FileNotFoundError:
-        return {"holder": None, "queue": []}
+        return {"holder": None, "queue": [], "missed": []}
 
 
 def _save(s):
@@ -45,15 +48,37 @@ def _current(now):
     before = json.dumps(s)
     while True:
         h = s["holder"]
-        if h and (now >= h["expires"] or (not h["claimed"] and now >= h["started"] + CLAIM_MIN * 60)):
+        if h and not h["claimed"] and now >= min(h["expires"], h["started"] + CLAIM_MIN * 60):
+            s["missed"].append({"owner": h["owner"], "purpose": h["purpose"], "turn": h["started"]})
+            h = s["holder"] = None
+        elif h and now >= h["expires"]:
             h = s["holder"] = None
         if h or not s["queue"]:
             break
         q = s["queue"].pop(0)
         s["holder"] = _holder(q["owner"], q["purpose"], q["minutes"], now, False)
+    s["missed"] = [m for m in s["missed"] if now - m["turn"] < MISSED_MIN * 60]
     if json.dumps(s) != before:
         _save(s)
     return s
+
+
+def wait_command(owner):
+    """For a shell in the background: ends when `owner` has the board, or is no longer queued."""
+    return (f"until curl -sf 'http://127.0.0.1:8770/api/board/turn?owner={quote(owner, safe='')}'; "
+            "do sleep 5; done")
+
+
+def turn(owner):
+    """(over, text) for wait_command: whether the wait is over, and why."""
+    v = status()
+    if v["holder"] and v["holder"]["owner"] == owner:
+        return True, (f"the board is yours: call board_lock with owner={owner!r} within "
+                      f"{v['holder'].get('claim_within_minutes', CLAIM_MIN)} min")
+    if any(q["owner"] == owner for q in v["queue"]):
+        return False, "still queued"
+    return True, f"{owner!r} is not queued" + (
+        ": its turn came and was dropped, reserve again" if any(m["owner"] == owner for m in v.get("missed", [])) else "")
 
 
 def _mins(t):
@@ -67,13 +92,16 @@ def _view(s, now):
         out["holder"] = {"owner": h["owner"], "purpose": h["purpose"], "minutes_left": _mins(h["expires"] - now),
                          "held_minutes": _mins(now - h["started"])}
         if not h["claimed"]:
-            out["holder"]["claim_within_minutes"] = _mins(h["started"] + CLAIM_MIN * 60 - now)
+            out["holder"]["claim_within_minutes"] = _mins(min(h["expires"], h["started"] + CLAIM_MIN * 60) - now)
     at = h["expires"] if h else now
     for i, q in enumerate(s["queue"], 1):
         out["queue"].append({"position": i, "owner": q["owner"], "purpose": q["purpose"], "minutes": q["minutes"],
                              "waiting_minutes": _mins(now - q["queued"]),
                              "expected_start_in_minutes": _mins(at - now)})
         at += q["minutes"] * 60
+    if s["missed"]:
+        out["missed"] = [{"owner": m["owner"], "purpose": m["purpose"], "minutes_ago": _mins(now - m["turn"]),
+                          "why": "no call from it in time after its turn came"} for m in s["missed"]]
     return out
 
 
@@ -146,7 +174,9 @@ def reserve(owner, purpose, minutes):
         now = time.time()
         s = _current(now)
         h = s["holder"]
+        s["missed"] = [m for m in s["missed"] if m["owner"] != owner]       # it is queueing again
         if not h:
+            _save(s)
             return dict(lock(owner, purpose, minutes), granted=True)
         if h["owner"] == owner:
             raise ToolError(f"{owner!r} holds the board now; board_extend adds time")
@@ -160,8 +190,10 @@ def reserve(owner, purpose, minutes):
         me = next(q for q in v["queue"] if q["owner"] == owner)
         return dict(v, granted=False, position=me["position"],
                     expected_start_in_minutes=me["expected_start_in_minutes"],
-                    note=f"when your turn comes, call board_lock or any board tool with owner={owner!r} within "
-                         f"{CLAIM_MIN} min, or the turn is dropped; nothing calls you")
+                    wait_command=wait_command(owner),
+                    note="run wait_command now with Bash run_in_background: it ends when your turn comes, which "
+                         f"wakes you. Then call board_lock or any board tool with owner={owner!r} within "
+                         f"{min(CLAIM_MIN, minutes)} min, or the turn is dropped and the next in the queue gets the board")
 
 
 def extend(owner, minutes):

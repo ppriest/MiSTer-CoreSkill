@@ -359,7 +359,7 @@
  },
  {
   "name": "board_reserve",
-  "description": "Queue for the MiSTer board while another owner holds it (a free board is locked at once:\ngranted). Returns your position and the expected start. When the holder releases or its time is\nup, the board passes to the head of the queue. Nothing calls you: check locks_status, and make a\ncall with your owner (board_lock, or any board tool) within 5 minutes of your turn or it is\ndropped. Reserving again changes the purpose and minutes and keeps your place.",
+  "description": "Queue for the MiSTer board while another owner holds it (a free board is locked at once:\ngranted). Returns your position and the expected start. When the holder releases or its time is\nup, the board passes to the head of the queue. Run the returned wait_command with Bash\nrun_in_background: it ends when your turn comes, which wakes you. Then make a call with your owner\n(board_lock, or any board tool) within 5 minutes or the turn is dropped (locks_status lists it\nunder missed). Reserving again changes the purpose and minutes and keeps your place.",
   "inputSchema": {
    "properties": {
     "owner": {

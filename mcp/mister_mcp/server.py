@@ -342,9 +342,10 @@ def board_extend(owner: str, minutes: int) -> dict:
 def board_reserve(owner: str, purpose: str, minutes: int) -> dict:
     """Queue for the MiSTer board while another owner holds it (a free board is locked at once:
     granted). Returns your position and the expected start. When the holder releases or its time is
-    up, the board passes to the head of the queue. Nothing calls you: check locks_status, and make a
-    call with your owner (board_lock, or any board tool) within 5 minutes of your turn or it is
-    dropped. Reserving again changes the purpose and minutes and keeps your place."""
+    up, the board passes to the head of the queue. Run the returned wait_command with Bash
+    run_in_background: it ends when your turn comes, which wakes you. Then make a call with your owner
+    (board_lock, or any board tool) within 5 minutes or the turn is dropped (locks_status lists it
+    under missed). Reserving again changes the purpose and minutes and keeps your place."""
     return BL.reserve(owner, purpose, minutes)
 
 
