@@ -9,6 +9,7 @@ Quartus/ModelSim state, jobs, deploys and recent calls; logs download from it.
     /api/board/turn?owner=    200 when owner has the board or is not queued, 409 while it waits (board_reserve)
     POST /api/jobs/<id>/cancel   the page's Cancel button: the same as the jobs_cancel tool
     POST /api/board/release   the page's Release button: ends whoever's board lock it is
+    POST /api/board/take?minutes=   the page's Take button: the user gets the board, and the jobs using it are cancelled
 
 Read-only apart from those POSTs. Requests whose Host or Origin is not this machine are
 refused, so a web page elsewhere cannot read this one through DNS rebinding; a POST also
@@ -60,6 +61,9 @@ RUNNERS = {"jobrun.py", "qproject.py", "issp_seq.py", "xfer.py", "sweep.py", "bo
 LOADED = sorted([p for p in Path(__file__).parent.glob("*.py") if p.name not in RUNNERS]
                 + [C.TEMPLATE_SCRIPTS / "coretools.py", C.TEMPLATE_SCRIPTS / "hwlock.py"])
 STARTED_COMMIT = _commit()
+
+# The kinds of job that the board-guarded tools start (mister_install_main's is a put)
+BOARD_KINDS = {"deploy", "put", "shell", "probe", "probe_seq"}
 
 
 def _digest(p):
@@ -244,7 +248,7 @@ def routes(core_settings, calls_path):
             "locks": {"jtag_held": {"pid": held[0], "what": held[1]} if held else None,
                       "jtag_waiting": [{"pid": p, "what": w} for p, w in hwlock.waiting_sessions()],
                       "quartus_modelsim": hwlock.quartus_processes()},
-            "board_lock": BL.status(),
+            "board_lock": BL.status(), "board_kinds": sorted(BOARD_KINDS),
             "board": MONITOR.snapshot(), "jobs": jobs, "cores": cores, "deploys": _deploys(30), "calls": calls[::-1],
             "files": {k: {"size": p.stat().st_size} for k, p in files.items() if p.exists()}})
 
@@ -275,7 +279,24 @@ def routes(core_settings, calls_path):
         h = BL.status()["holder"]
         if not h or h["owner"] != request.query_params.get("owner"):
             raise ToolError("the board's holder has changed; look again")
-        return JSONResponse(BL.release(force=True))
+        return JSONResponse(BL.release(page=True))
+
+    def board_take(request):
+        if request.headers.get("x-mister-ui") != "1":
+            return PlainTextResponse("missing X-Mister-UI header", status_code=403)
+        try:
+            minutes = int(request.query_params.get("minutes", ""))
+        except ValueError:
+            raise ToolError("minutes: a whole number") from None
+        out = BL.take(minutes)            # first, so that no new job can start
+        done = {}
+        for n in range(3):                # again: a call let through just before may only now start its job
+            if n:
+                time.sleep(1)
+            for j in J.listing(100, active_only=True):
+                if j["kind"] in BOARD_KINDS:
+                    done[j["id"]] = {"id": j["id"], "kind": j["kind"], "state": J.cancel(j["id"])["state"]}
+        return JSONResponse(dict(out, jobs=list(done.values())))
 
     def job_log(request):
         jid = request.path_params["id"]
@@ -297,7 +318,8 @@ def routes(core_settings, calls_path):
     return [Route("/", _guard(page)), Route("/api/state", _guard(state)),
             Route("/api/board", _guard(board)),
             Route("/api/board/turn", _guard(board_turn)),
-            Route("/api/board/release", _guard(board_release), methods=["POST"]), Route("/api/jobs/{id}", _guard(job)),
+            Route("/api/board/release", _guard(board_release), methods=["POST"]),
+            Route("/api/board/take", _guard(board_take), methods=["POST"]), Route("/api/jobs/{id}", _guard(job)),
             Route("/api/jobs/{id}/cancel", _guard(job_cancel), methods=["POST"]),
             Route("/download/jobs/{id}/log.txt", _guard(job_log)),
             Route("/download/{name}", _guard(download))]

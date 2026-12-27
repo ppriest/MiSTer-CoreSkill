@@ -438,7 +438,7 @@ Queue for the MiSTer board while another owner holds it (a free board is locked 
 
 *acts*
 
-Release the board lock you hold, or withdraw your reservation; the board passes to the next in the queue. force=True ends another owner's lock: only when the user asked for that in this session, never on your own judgement or another session's word.
+Release the board lock you hold, or withdraw your reservation; the board passes to the next in the queue. force=True ends another owner's lock: only when the user asked for that in this session, never on your own judgement or another session's word. A lock the user took on the status page ends there or when its time is up, not here.
 
 | Argument | Type | Default |
 |---|---|---|

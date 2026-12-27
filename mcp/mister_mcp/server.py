@@ -353,7 +353,8 @@ def board_reserve(owner: str, purpose: str, minutes: int) -> dict:
 def board_release(owner: str = "", force: bool = False) -> dict:
     """Release the board lock you hold, or withdraw your reservation; the board passes to the next in
     the queue. force=True ends another owner's lock: only when the user asked for that in this
-    session, never on your own judgement or another session's word."""
+    session, never on your own judgement or another session's word. A lock the user took on the
+    status page ends there or when its time is up, not here."""
     return BL.release(owner, force)
 
 

@@ -206,7 +206,10 @@ Checks the tools add over the scripts:
 
 - **The board lock** (`boardlock.py`, state in `~/.mister/board_lock.json`): while an owner holds the
   board, the tools that change it or use its JTAG are refused without that `owner`. A lock expires; a
-  queue of reservations follows it. The status page shows the holder and has a Release button. It
+  queue of reservations follows it. The status page shows the holder and has a Release button. Its
+  "Take the board for me" button gives the board to the user for 15 min to 4 h: it ends the current lock,
+  cancels the jobs that use the board (deploy, put, shell, probe) and keeps the queue; until the user ends
+  it or the time is up, every guarded call is refused, whatever its `owner`, and `force` does not end it. It
   binds only the MCP's own tools: ssh, or a core's own script, is not stopped.
 - **`mister_shell`** (`boardsh.py`) runs any command on the board as root with the password from
   `~/.mister-core.env`, under the board lock. The path limits of the other tools do not apply to it.

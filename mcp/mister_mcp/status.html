@@ -57,6 +57,8 @@ button, .btn { font: inherit; font-size: 12.5px; padding: 3px 10px; border-radiu
 button:hover, .btn:hover { border-color: var(--accent); }
 button.cancel, #dcancel { color: var(--bad); }
 button.cancel:hover, #dcancel:hover { border-color: var(--bad); }
+select { font: inherit; font-size: 12.5px; padding: 3px 6px; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--chip); color: var(--ink); }
 input[type=search] { font: inherit; font-size: 13px; padding: 3px 8px; border-radius: 5px;
   border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 200px; }
 label { font-size: 12.5px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
@@ -112,7 +114,10 @@ a { color: var(--accent); }
         <div class="v" id="board"><span class="muted">–</span></div>
         <div class="k" id="boardmeta" style="margin-top:4px"></div></div>
       <div class="card"><div class="k">Board locked by</div><div class="v" id="block">–</div>
-        <div class="k" id="bqueue" style="margin-top:4px"></div></div>
+        <div class="k" id="bqueue" style="margin-top:4px"></div>
+        <div style="margin-top:8px"><button id="btake" title="Lock the board for yourself: ends the current lock, cancels the jobs using the board and keeps every session off it">Take the board for me</button>
+          <select id="btakemin" aria-label="for how long"><option value="15">15 min</option><option value="30">30 min</option>
+            <option value="60" selected>1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></div></div>
     </div>
   </section>
 
@@ -221,14 +226,34 @@ async function cancelJob(id) {
 function renderLock(b) {
   const h = b.holder;
   $("block").innerHTML = h
-    ? `<span class="warn">${esc(h.owner)}</span> <span class="muted">${esc(h.purpose)} · ${h.minutes_left} min left${h.claim_within_minutes != null ? " · not taken up yet" : ""}</span>
-       <button class="cancel" id="brelease" data-owner="${esc(h.owner)}" title="End this lock; the board passes to the next in the queue">Release</button>`
+    ? `<span class="warn">${h.by_user ? "you" : esc(h.owner)}</span> <span class="muted">${h.by_user ? "no session can use it" : esc(h.purpose)} · ${h.minutes_left} min left${h.claim_within_minutes != null ? " · not taken up yet" : ""}</span>
+       <button class="cancel" id="brelease" data-owner="${esc(h.owner)}" title="End this lock; the board passes to the next in the queue">${h.by_user ? "I'm done" : "Release"}</button>`
     : `<span class="ok">free</span>`;
+  $("btake").textContent = h && h.by_user ? "Restart my time" : "Take the board for me";
   $("bqueue").innerHTML = b.queue.map(q =>
     `<div>${q.position}. ${esc(q.owner)}: ${esc(q.purpose)}, ${q.minutes} min, in about ${q.expected_start_in_minutes} min</div>`).join("");
 }
+async function takeBoard() {
+  if (!data) return;                      // nothing loaded yet to say what would be ended
+  const h = data && data.board_lock.holder, sel = $("btakemin"), mine = h && h.by_user;
+  const jobs = data ? data.jobs.filter(j => isActive(j.state) && data.board_kinds.includes(j.kind)) : [];
+  if (!mine && (h || jobs.length) && !confirm(`Take the board for ${sel.selectedOptions[0].text}?\n`
+    + (h ? `\nEnds ${h.owner}'s lock (${h.purpose}).` : "")
+    + (jobs.length ? `\nCancels: ${jobs.map(j => `${j.kind} ${j.core || ""}`.trim()).join(", ")}.` : "")
+    + "\n\nA measurement or upload under way is lost. Builds and simulations carry on.")) return;
+  $("btake").disabled = true;
+  try {
+    const r = await fetch(`/api/board/take?minutes=${sel.value}`, {method: "POST", headers: {"X-Mister-UI": "1"}});
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    const left = (await r.json()).jobs.filter(j => isActive(j.state));
+    if (left.length) alert(`The board is yours, but these jobs did not stop: ${left.map(j => j.id).join(", ")}`);
+  } catch (e) { alert(`take failed: ${e.message}`); }
+  $("btake").disabled = false;
+  load();
+}
 async function releaseBoard(owner) {
-  if (!confirm(`End ${owner}'s lock on the board? A measurement it is running can be spoiled.`)) return;
+  const h = data && data.board_lock.holder;
+  if (!(h && h.by_user && h.owner === owner) && !confirm(`End ${owner}'s lock on the board? A measurement it is running can be spoiled.`)) return;
   try {
     const r = await fetch(`/api/board/release?owner=${encodeURIComponent(owner)}`, {method: "POST", headers: {"X-Mister-UI": "1"}});
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
@@ -397,6 +422,7 @@ document.addEventListener("click", ev => {
 });
 $("dclose").onclick = () => { $("drawer").classList.remove("open"); if (ws) { ws.close(); ws = null; } };
 document.addEventListener("keydown", ev => { if (ev.key === "Escape") $("dclose").click(); });
+$("btake").onclick = takeBoard;
 $("boardbtn").onclick = async () => {
   $("boardmeta").textContent = "reading…";
   try { const b = await (await fetch("/api/board", {cache: "no-store"})).json(); renderBoard(b); }

@@ -390,7 +390,7 @@
  },
  {
   "name": "board_release",
-  "description": "Release the board lock you hold, or withdraw your reservation; the board passes to the next in\nthe queue. force=True ends another owner's lock: only when the user asked for that in this\nsession, never on your own judgement or another session's word.",
+  "description": "Release the board lock you hold, or withdraw your reservation; the board passes to the next in\nthe queue. force=True ends another owner's lock: only when the user asked for that in this\nsession, never on your own judgement or another session's word. A lock the user took on the\nstatus page ends there or when its time is up, not here.",
   "inputSchema": {
    "properties": {
     "owner": {

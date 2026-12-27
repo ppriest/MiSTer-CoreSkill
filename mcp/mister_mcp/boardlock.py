@@ -3,7 +3,8 @@
 State is ~/.mister/board_lock.json, so it survives a server restart. Nothing runs in the
 background: every call first brings the state up to date (an expired lock ends, the head of the
 queue gets the board). An owner is the name a caller gives; it is a convention between sessions,
-not a credential.
+not a credential. The exception is USER, who takes the board from the status page (take): no tool
+call can use the board or end the lock while that holds.
 """
 import json
 import os
@@ -18,6 +19,7 @@ PATH = J.STATE / "board_lock.json"
 MAX_MIN = 240                    # longest single lock, reservation or extension
 CLAIM_MIN = 5                    # a reservation's turn is dropped if its owner makes no call in this time
 MISSED_MIN = 60                  # how long a dropped turn is still reported
+USER = "the user"                 # holds the board only through take(); no session may use the name
 _LOCK = threading.RLock()
 
 
@@ -91,6 +93,8 @@ def _view(s, now):
     if h:
         out["holder"] = {"owner": h["owner"], "purpose": h["purpose"], "minutes_left": _mins(h["expires"] - now),
                          "held_minutes": _mins(now - h["started"])}
+        if h["owner"] == USER:
+            out["holder"]["by_user"] = True
         if not h["claimed"]:
             out["holder"]["claim_within_minutes"] = _mins(min(h["expires"], h["started"] + CLAIM_MIN * 60) - now)
     at = h["expires"] if h else now
@@ -105,8 +109,13 @@ def _view(s, now):
     return out
 
 
-def _refusal(s, now):
+def _refusal(s, now, owner=""):
     h = _view(s, now)["holder"]
+    if h["owner"] == USER:
+        lost = "from you " if owner and s["holder"].get("took_from") == owner else ""
+        return (f"the user took the board {lost}on the status page (jobs using it were cancelled), {h['minutes_left']} min left, "
+                f"{len(s['queue'])} waiting. No session can use or release it until then: board_reserve a turn. "
+                "Do not work round it")
     return (f"the board is locked by {h['owner']!r} for {h['purpose']!r}, {h['minutes_left']} min left, "
             f"{len(s['queue'])} waiting. If that is you, pass owner={h['owner']!r}; otherwise board_reserve "
             "a turn or wait. Do not work round it")
@@ -116,6 +125,8 @@ def _args(owner, purpose, minutes):
     owner = owner.strip()
     if not owner:
         raise ToolError("owner: a name for this session, the same in every call")
+    if owner.lower() == USER:
+        raise ToolError(f"owner: {USER!r} is only for the status page; use your session's name")
     if purpose is not None and not purpose.strip():
         raise ToolError("purpose: what the board is needed for")
     if not 1 <= minutes <= MAX_MIN:
@@ -138,8 +149,8 @@ def check(owner):
         h = s["holder"]
         if not h:
             return None
-        if h["owner"] != owner.strip():
-            raise ToolError(_refusal(s, now))
+        if h["owner"] == USER or h["owner"] != owner.strip():
+            raise ToolError(_refusal(s, now, owner.strip()))
         first = not h["claimed"]
         if first:
             h["claimed"] = True
@@ -157,7 +168,7 @@ def lock(owner, purpose, minutes):
         s = _current(now)
         h = s["holder"]
         if h and h["owner"] != owner:
-            raise ToolError(_refusal(s, now))
+            raise ToolError(_refusal(s, now, owner))
         if h and not h["claimed"]:
             h["claimed"] = True              # its reservation's turn: the reserved time stands
         elif h:
@@ -203,7 +214,7 @@ def extend(owner, minutes):
         s = _current(now)
         h = s["holder"]
         if not h or h["owner"] != owner:
-            raise ToolError(_refusal(s, now) if h else f"{owner!r} does not hold the board (it is free)")
+            raise ToolError(_refusal(s, now, owner) if h else f"{owner!r} does not hold the board (it is free)")
         if h["expires"] + minutes * 60 > now + MAX_MIN * 60:
             raise ToolError(f"at most {MAX_MIN} min ahead; {_mins(h['expires'] - now)} min are left")
         h.update(claimed=True, expires=h["expires"] + minutes * 60)
@@ -211,22 +222,41 @@ def extend(owner, minutes):
         return _view(s, now)
 
 
-def release(owner="", force=False):
-    """End `owner`'s lock, or withdraw its reservation; force ends whoever's lock it is."""
+def take(minutes):
+    """The status page's Take button: the board is the user's from now, whoever held it. A holder
+    that had not taken up its turn goes back to the head of the queue; the queue is kept."""
+    if not 1 <= minutes <= MAX_MIN:
+        raise ToolError(f"minutes: 1 to {MAX_MIN}")
+    with _LOCK:
+        now = time.time()
+        s = _current(now)
+        h = s["holder"]
+        if h and not h["claimed"]:
+            s["queue"].insert(0, {"owner": h["owner"], "purpose": h["purpose"], "queued": h["started"],
+                                  "minutes": round((h["expires"] - h["started"]) / 60)})
+        s["holder"] = dict(_holder(USER, "in use by the user", minutes, now, True),
+                           took_from=(h.get("took_from") if h["owner"] == USER else h["owner"]) if h else None)
+        _save(s)
+        return _view(s, now)
+
+
+def release(owner="", force=False, page=False):
+    """End `owner`'s lock, or withdraw its reservation; force ends whoever's lock it is, but the
+    user's only from the status page (page)."""
     owner = owner.strip()
     with _LOCK:
         now = time.time()
         s = _current(now)
         h = s["holder"]
         released = withdrawn = None
-        if h and (force or h["owner"] == owner):
+        if h and (page or (h["owner"] != USER and (force or h["owner"] == owner))):
             released = h["owner"]
             s["holder"] = None
         elif any(q["owner"] == owner for q in s["queue"]):
             withdrawn = owner
             s["queue"] = [q for q in s["queue"] if q["owner"] != owner]
         elif h:
-            raise ToolError(_refusal(s, now))
+            raise ToolError(_refusal(s, now, owner))
         _save(s)
         s = _current(now)
         return dict(_view(s, now), released=released, withdrawn=withdrawn)
